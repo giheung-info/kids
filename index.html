@@ -1066,7 +1066,7 @@ const colorOf = i => PALETTE[(i < 0 ? 0 : i) % PALETTE.length];
 const kidById = id => S.children.find(k => k.id === id);
 const entryOf = cid => (S.week.entries[cid] ||= { id: uuid(), childId: cid, on: defaultOn(cid), materials: [], memo: '', words: '', result: '', photos: [] });
 
-/* ── 수업 일정 (일요일 · 1학기 12회) ── */
+/* ── 수업 일정 (시작일의 요일로 매주 · 1학기 12회) ── */
 const PER_SEM = 12;
 const HOURS = [9, 10, 11, 12, 13, 14, 15, 16, 17];
 const hourLabel = h => h == null || h === '' ? '시간 미정' : `${h}:00 ~ ${+h + 1}:00`;
@@ -1076,7 +1076,6 @@ const hourOptions = sel => `<option value="" ${sel == null ? 'selected' : ''}>�
 const pad2 = n => String(n).padStart(2, '0');
 const isoOf = d => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
 const dowOf = iso => new Date(iso + 'T00:00:00').getDay();
-const snapSunday = iso => { const w = dowOf(iso); return w ? addDays(iso, 7 - w) : iso; };
 const md = iso => { const [, m, d] = iso.split('-').map(Number); return `${m}.${d}`; };
 function genLessons(start, n, h) { const out = []; let d = start; for (let i = 0; i < n; i++) { out.push({ d, h: h ?? null }); d = addDays(d, 7); } return out; }
 function sortLessons(k) { k.lessons.sort((a, b) => a.d.localeCompare(b.d)); }
@@ -1435,7 +1434,7 @@ function refreshDatalist() {
 /* ═════════════════════════════════════════════════════════
    수업 일정 (달력 + 시간대별 목록)
    ═════════════════════════════════════════════════════════ */
-let calSel = snapSunday(today());
+let calSel = today();
 let calMonth = calSel.slice(0, 7);
 function dayMap() {
   const map = {};
@@ -2513,7 +2512,7 @@ function renderKids() {
         <div class="three">
           <div><label class="f">시작 학기</label><input type="number" min="1" data-s="startSem" value="${esc(k.startSem)}"></div>
           <div><label class="f">시작 회차</label><input type="number" min="1" max="${PER_SEM}" data-s="startNo" value="${k.lessons.length ? lessonInfo(k, k.lessons[0].d).no : 1}" ${k.lessons.length ? '' : 'disabled'}></div>
-          <div class="full"><label class="f">수업 시작일 (일요일)</label><input type="date" data-s="startDate" value="${esc(k.startDate)}"></div>
+          <div class="full"><label class="f">수업 시작일 (이 요일로 매주 반복)</label><input type="date" data-s="startDate" value="${esc(k.startDate)}"></div>
           <div class="full"><label class="f">수업 시간</label><select data-s="hour">${hourOptions(k.hour)}</select></div>
         </div>
         <div class="row" style="justify-content:space-between;align-items:center;gap:8px">
@@ -2531,7 +2530,7 @@ function renderKids() {
   }).join('') : `<div class="card empty" style="grid-column:1/-1"><span class="big">🧒</span>‘+ 아이 추가’로 수업하는 아이들을 등록해 주세요.</div>`;
 }
 function schedSummary(k) {
-  if (!k.lessons.length) return '시작일을 고르면 매주 일요일로 12회 일정이 만들어져요';
+  if (!k.lessons.length) return '시작일을 고르면 그 요일로 매주 12회 일정이 만들어져요';
   const nx = k.lessons.find(l => l.d >= today());
   const last = lessonInfo(k, k.lessons[k.lessons.length - 1].d);
   if (!nx) return `📅 일정이 끝났어요 (마지막 ${last.sem}-${last.no})`;
@@ -2555,8 +2554,8 @@ $('#kidList').addEventListener('change', e => {
     if (!v) { k.startDate = ''; }
     else {
       if (k.lessons.length && !confirm(`시작일에 맞춰 일정을 ${PER_SEM}회로 새로 만들까요?\n달력에서 고친 내용은 사라져요.`)) { e.target.value = k.startDate; return; }
-      const s = snapSunday(v); if (s !== v) toast(`일요일이 아니라서 ${kDate(s)}부터 시작했어요`);
-      k.startDate = s; k.lessons = genLessons(s, PER_SEM, k.hour);
+      k.startDate = v; k.lessons = genLessons(v, PER_SEM, k.hour);
+      toast(`매주 ${'일월화수목금토'[dowOf(v)]}요일로 ${PER_SEM}회 일정을 만들었어요`);
     }
   }
   mark('children', k.id); renderKids();
