@@ -732,7 +732,9 @@ async function api(op, payload = {}) {
   } catch (e) { console.error('[api]', op, e); throw new Error(`서버에 연결하지 못했어요 (${e && e.message || e})`); }
   let data; try { data = await r.json(); } catch (e) { throw new Error(`서버 응답을 읽지 못했어요 (${r.status})`); }
   if (data?.error?.code === 'pin') { lock(); throw new Error(data.error.message); }
-  if (r.status === 401) throw new Error('Edge Function의 “Verify JWT”를 꺼 주세요');
+  // Supabase 관문 자체가 막은 401만 JWT 안내 (함수가 돌려준 401 — 예: AI 키 오류 — 은 실제 메시지를 보여 줌)
+  if (r.status === 401 && !data?.error && /jwt|authorization/i.test(data?.message || data?.msg || '')) throw new Error('Edge Function의 “Verify JWT”를 꺼 주세요');
+  if (r.status === 401 && data?.error?.type === 'authentication_error') throw new Error('AI API 키가 올바르지 않아요. Supabase Edge Function 비밀값(Secrets)에 넣은 Anthropic API 키를 확인해 주세요');
   if (!r.ok || data?.error) throw new Error(data?.error?.message || data?.message || data?.msg || `요청 실패 (${r.status})`);
   return data;
 }
@@ -1076,10 +1078,11 @@ const HOURS = [9, 10, 11, 12, 13, 14, 15, 16, 17];
 /* 수업 시간은 10분 단위: 수업마다 h(시) + m(분, 0·10·…·50, 0이면 생략)
    DB lesson_hour 칸은 숫자 하나라서 분이 있으면 시*100+분 (예: 9:50 → 950), 정각이면 예전처럼 시만 (9) */
 const MIN_STEP = 10;
+const LESSON_MIN = 40;   // 수업 한 번 길이(분)
 const decHour = v => v == null || v === '' ? { hour: null, min: 0 } : +v >= 100 ? { hour: Math.floor(+v / 100), min: +v % 100 } : { hour: +v, min: 0 };
 const encHour = (h, m) => h == null || h === '' ? null : (+m ? +h * 100 + +m : +h);
 const tmText = (h, m) => `${h}:${String(+m || 0).padStart(2, '0')}`;
-const hourLabel = (h, m) => h == null || h === '' ? '시간 미정' : `${tmText(h, m)} ~ ${tmText(+h + 1, m)}`;
+const hourLabel = (h, m) => { if (h == null || h === '') return '시간 미정'; const e = +h * 60 + (+m || 0) + LESSON_MIN; return `${tmText(h, m)} ~ ${tmText(Math.floor(e / 60), e % 60)}`; };
 const hourShort = (h, m) => h == null || h === '' ? '' : +m ? `${h}시 ${+m}분` : `${h}시`;
 const hourOptions = (selH, selM) => `<option value="" ${selH == null ? 'selected' : ''}>시간 미정</option>` +
   HOURS.flatMap(h => Array.from({ length: 60 / MIN_STEP }, (_, i) => i * MIN_STEP).map(m =>
@@ -1145,7 +1148,6 @@ function attachMk(k, parts) {
   const a = k.lessons.find(l => l.d === d0) || k.lessons.find(l => l.d > d0) || k.lessons[k.lessons.length - 1];
   a.mk = sortMk([...(a.mk || []), ...parts]);
 }
-const LESSON_MIN = 40;
 const ampm = h => (h < 12 ? '오전' : '오후');
 const hm = (h, m) => `${h > 12 ? h - 12 : h}:${pad2(m || 0)}`;
 function tRange(h, m, dur) {
@@ -1497,7 +1499,9 @@ function renderCal() {
 function renderDay(map = dayMap()) {
   const list = map[calSel] || [];
   const dt = new Date(calSel + 'T00:00:00');
-  const slots = [...(list.some(x => x.h == null) ? [null] : []), ...HOURS];
+  // 시간대 = 실제 시작 시각(시·분)별로 묶음. 시간 미정은 맨 위
+  const slotKey = x => x.h == null ? null : x.h * 60 + (+x.m || 0);
+  const slots = [...new Set(list.map(slotKey))].sort((a, b) => (a ?? -1) - (b ?? -1));
   const free = S.children.filter(k => !list.some(x => x.k === k));
   const addSel = h => free.length ? `<select class="addsel" data-add="${h ?? ''}"><option value="">＋ 수업 추가</option>${free.map(k => `<option value="${k.id}">${esc(k.name || '이름 없음')}</option>`).join('')}</select>` : '';
   const evs = evOf(calSel), gp = gradPrepOn(calSel);
@@ -1515,10 +1519,10 @@ function renderDay(map = dayMap()) {
       <button class="lx" data-op="evdel" title="일정 지우기" aria-label="일정 지우기">✕</button>
     </div>`).join('')}</div>` : ''}
     ${slots.map(h => {
-      const here = list.filter(x => (x.h ?? null) === h);
+      const here = list.filter(x => slotKey(x) === h);
       if (!here.length) return '';   // 수업 없는 시간대는 표시하지 않음
       return `<div class="slot">
-        <div class="t">${h == null ? '미정' : h + ':00'}</div>
+        <div class="t">${h == null ? '미정' : tmText(Math.floor(h / 60), h % 60)}</div>
         <div>${here.map(x => lessonRow(x)).join('')}</div>
       </div>`;
     }).join('')}
