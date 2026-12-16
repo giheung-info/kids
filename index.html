@@ -2424,11 +2424,29 @@ $('#genAll').onclick = async () => {
 /* ═════════════════════════════════════════════════════════
    프롬프트
    ═════════════════════════════════════════════════════════ */
+/* 말투 예시 = 과거 피드백(학습 자료) + 지금까지 앱에서 쓴 모든 피드백 중 가장 최근 것.
+   '학습 자료로 저장'을 누르지 않아도 최근에 쓰고 고친 피드백이 자동으로 예시가 됨 */
+let fbAll = null, fbAt = 0, fbLoading = null;
+async function loadRecentFb() {
+  if (fbAll && Date.now() - fbAt < 5 * 60e3) return;
+  fbLoading ||= flush().then(() => api('export')).then(r => { fbAll = r.week_entries || []; fbAt = Date.now(); }).catch(e => console.warn('[fb]', e)).finally(() => { fbLoading = null; });
+  await fbLoading;
+}
+function fbPool(cid) {
+  const by = new Map(), keyOf = (c, d, t) => c && d ? `${c}|${d}` : 't|' + t.trim();
+  const add = (childId, date, text) => { text = String(text || '').trim(); if (text.length < 80 || (childId === cid && date === S.week.date)) return; by.set(keyOf(childId, date, text), { childId, date, text }); };
+  S.library.forEach(l => add(l.childId, l.date, l.text));                       // 학습 자료
+  (fbAll || []).forEach(r => add(r.child_id, r.week_date, r.result));          // 저장된 모든 주차 피드백 (같은 날이면 이쪽이 최신 수정본)
+  Object.entries(S.week.entries).forEach(([id, en]) => add(en.childId || id, S.week.date, en.result));   // 지금 화면의 다른 아이들
+  const seen = new Set();
+  return [...by.values()].filter(l => { const t = l.text.trim(); if (seen.has(t)) return false; seen.add(t); return true; });
+}
 function pickExamples(cid) {
   const n = Math.max(1, Math.min(10, +S.settings.maxExamples || 4));
   const byDate = (a, b) => (b.date || '').localeCompare(a.date || '');
-  const mine = S.library.filter(l => l.childId === cid).sort(byDate);
-  const others = S.library.filter(l => l.childId !== cid).sort(byDate);
+  const pool = fbPool(cid);
+  const mine = pool.filter(l => l.childId === cid).sort(byDate);
+  const others = pool.filter(l => l.childId !== cid).sort(byDate);
   const k = Math.ceil(n * 0.6);
   const out = [...mine.slice(0, k), ...others].slice(0, n);
   if (out.length < n) out.push(...mine.slice(k, k + n - out.length));
@@ -2440,7 +2458,7 @@ function systemPrompt() {
 몬테소리 교구의 목적, 바른 제시 방법(운반, 배열, 3단계 교수법 등), 영유아 발달 단계를 정확히 알고, 아이가 한 활동의 의미를 따뜻하고 구체적으로 전합니다.
 
 [반드시 지킬 것]
-1. <과거 피드백>의 말투, 어미(~했어요, ~답니다, ~더라고요), 이모지 사용 습관, 문단 구성, 분량을 그대로 따릅니다. 과거 피드백은 말투와 형식만 참고하는 자료입니다. 과거 피드백에 나온 교구, 활동, 에피소드, 아이의 말은 오늘 수업 내용이 아니니 절대 가져오지 않고, 문장도 베끼지 않습니다.
+1. <과거 피드백>의 말투, 어미(~했어요, ~답니다, ~더라고요), 이모지 사용 습관, 문단 구성, 분량을 따르되, 말투는 13번처럼 조금 더 부드럽게 씁니다. 과거 피드백은 말투와 형식만 참고하는 자료입니다. 과거 피드백에 나온 교구, 활동, 에피소드, 아이의 말은 오늘 수업 내용이 아니니 절대 가져오지 않고, 문장도 베끼지 않습니다.
 2. 선생님이 적은 활동 메모와 아이가 한 말이 가장 정확한 사실입니다. 메모의 내용을 바꾸거나 반대로 쓰지 않습니다. 메모에서 어떤 교구로 무엇을 했는지, 아이가 잘한 점·어려워한 점·마치지 못한 점을 그대로 옮기고, 잘 안 된 것을 잘했다고 바꾸거나 하지 않은 활동·단계를 했다고 쓰지 않습니다. 교구와 활동을 서로 바꿔 짝짓지 않습니다. 메모에 없는 에피소드, 아이가 한 말, 가족·친구 이야기를 지어내지 않습니다. 메모가 짧으면 교구의 목적과 발달적 의미로 자연스럽게 채우되, 사실처럼 꾸며 내지 않습니다.
 3. 메모에 적힌 아이의 말은 표현을 바꾸지 않고 그대로 큰따옴표로 옮깁니다.
 4. 사진은 눈에 보이는 것(손 모양, 교구 배열, 자세, 집중하는 모습)만 활용하고 감정이나 상황을 추측하지 않습니다.
@@ -2449,13 +2467,17 @@ function systemPrompt() {
 7. 결과는 학부모님께 보낼 피드백 본문만 출력합니다. 머리말, 설명, 마크다운 기호(#, **, -)는 쓰지 않습니다.
 8. "✔️ 제시교구" 아래에는 <오늘 수업>의 제시교구를 하나도 빠짐없이 모두, 주어진 순서대로 "🔶 교구 이름"으로 한 줄씩 씁니다. 3개면 3줄 모두 씁니다. 본문에서도 교구마다 활동 문단을 씁니다.
 9. 아이는 성을 빼고 이름만으로 부릅니다. 성+이름(예: 김하준)은 절대 쓰지 않습니다.
+10. 과장하지 않습니다. 메모에 적힌 만큼만 담담하고 따뜻하게 씁니다. "완벽하게", "놀라울 만큼", "전문가처럼", "한 번도 실수 없이", "누구보다", "정말 대단한" 같은 부풀린 칭찬, 메모보다 큰 성취·집중·감동 표현을 쓰지 않습니다. 메모가 "잘했다" 정도면 잘했다 정도로만 씁니다.
+11. 이전 수업이나 평소 모습을 지어내지 않습니다. "늘", "항상", "평소처럼", "언제나", "요즘", "지난번보다", "점점", "이제는", "꾸준히", "매번" 처럼 오늘 이전의 모습이나 변화를 말하는 표현은 활동 메모·아이 정보에 그 내용이 적혀 있을 때만 씁니다. 그 밖에는 오늘 수업에서 있었던 일만 씁니다.
+12. 메모에 없는 활동, 반응, 감정, 횟수, 시간, 결과를 덧붙이지 않습니다. 확실하지 않으면 쓰지 않습니다.
+13. 말투는 과거 피드백보다 한층 더 부드럽고 다정하게 씁니다. 학부모님께 조곤조곤 이야기를 들려주듯 "~했어요", "~하더라고요", "~해 주었어요", "~모습이 참 예뻤어요"처럼 둥근 어미를 쓰고, "~했다", "~함", "~하였습니다" 같은 딱딱하거나 보고서 같은 문장, 평가하거나 지시하는 말투("~해야 합니다", "부족합니다")는 쓰지 않습니다. 어려워한 점이나 마치지 못한 점도 탓하지 않고 "다음 시간에 천천히 이어 가 볼게요"처럼 따뜻하게 전합니다. 부드럽게 쓰되 10번처럼 과장하지는 않습니다.
 
 [기본 형식] (과거 피드백 형식이 다르면 과거 피드백을 따릅니다)
 ✔️ 제시교구
 
 🔶 교구 이름 (교구마다 한 줄씩, 사이에 빈 줄)
 
-도입 문단 → 교구별 활동 문단 → 아이가 한 말·에피소드 문단 → 아이의 성장을 비추는 마무리 문단 → 다음 수업 인사
+도입 문단 → 교구별 활동 문단 → 아이가 한 말·에피소드 문단 → 오늘 활동의 의미를 담담하게 정리하는 마무리 문단 → 다음 수업 인사
 ➰✨💛🧡
 다음 수업 시간 날짜에 만나요! 🗓️🎈
 ${st.style ? `\n[말투 가이드]\n${st.style}` : ''}${st.rules ? `\n[추가 규칙]\n${st.rules}` : ''}`;
@@ -2470,6 +2492,8 @@ function buildPrompt(cid) {
     ? ex.map((l, i) => `<예시 ${i + 1}${kidById(l.childId) ? ` · ${givenName(kidById(l.childId).name)}` : ''}>\n${l.text.slice(0, 3000)}\n</예시 ${i + 1}>`).join('\n\n')
     : '(아직 과거 피드백이 없어요. 기본 형식과 따뜻한 말투로 써 주세요.)';
   const imgs = en.photos.map(p => photoCache[p]).filter(Boolean);
+  // 첫 수업 = 1학기 1번째이거나, 오늘보다 앞선 수업 일정이 하나도 없음
+  const first = (li?.sem === 1 && li?.no === 1) || (!!li && !k.lessons.some(l => l.d < S.week.date));
   const text = `<과거 피드백>
 ${exText}
 </과거 피드백>
@@ -2483,7 +2507,7 @@ ${k.note ? `요즘 관심사·이어갈 점: ${k.note}\n` : ''}</아이 정보>
 
 <오늘 수업>
 수업 날짜: ${kDate(S.week.date) || '-'}
-${li ? `회차: ${li.sem}학기 ${li.no}번째 수업${li.no === PER_SEM ? ' (이번 학기 마지막 수업)' : ''}\n` : ''}${li?.no === REREG_NO ? `※ 이번은 ${REREG_NO}회차라서 피드백 맨 마지막 줄에 "${REREG_LINE}" 를 그대로 넣습니다.\n` : ''}제시교구 (모두 ${mats.length}개 · ✔️ 제시교구 아래에 ${mats.length}개 모두 씁니다):
+${li ? `회차: ${li.sem}학기 ${li.no}번째 수업${li.no === PER_SEM ? ' (이번 학기 마지막 수업)' : ''}\n` : ''}${first ? `※ 오늘은 ${callName(k.name)}의 첫 수업입니다. 이전 수업이 없으니 "늘", "항상", "평소처럼", "요즘", "지난번보다", "점점", "이제는" 같이 예전 모습이나 변화를 말하는 표현을 절대 쓰지 않습니다. 처음 만난 날답게 오늘 처음 해 본 활동으로 씁니다.\n` : ''}${li?.no === REREG_NO ? `※ 이번은 ${REREG_NO}회차라서 피드백 맨 마지막 줄에 "${REREG_LINE}" 를 그대로 넣습니다.\n` : ''}제시교구 (모두 ${mats.length}개 · ✔️ 제시교구 아래에 ${mats.length}개 모두 씁니다):
 ${matInfo || '- (없음)'}
 
 활동 메모:
@@ -2499,7 +2523,8 @@ ${imgs.length ? `사진: ${imgs.length}장 첨부 (활동 모습 참고용)` : '
 위 내용으로 ${callName(k.name)}의 오늘 수업 피드백을 과거 피드백과 같은 결로 써 주세요.
 - 아이는 성 없이 "${callName(k.name)}는" 형태로 부릅니다.
 - 제시교구 ${mats.length}개(${mats.map(n => boardByName(n)?.name || n).join(', ')})를 "✔️ 제시교구" 아래에 모두 씁니다.
-- 활동 메모와 아이가 한 말에 적힌 내용과 다른 내용을 쓰지 않습니다.`;
+- 활동 메모와 아이가 한 말에 적힌 내용과 다른 내용을 쓰지 않습니다.
+- 과장하지 않고, 메모에 없는 일이나 오늘 이전의 모습을 지어내지 않습니다.`;
   const content = imgs.map(p => ({ type: 'image', source: { type: 'base64', media_type: p.mediaType, data: p.b64 } }));
   content.push({ type: 'text', text });
   const sys = systemPrompt();
@@ -2565,7 +2590,7 @@ async function generate(cid, silent) {
   if (card && !card.classList.contains('open')) { card.classList.add('open'); openKids.add(cid); }
   busy[cid] = true; drawResult(cid);
   try {
-    await Promise.all(en.photos.map(p => loadPhoto(p).catch(() => {})));
+    await Promise.all([...en.photos.map(p => loadPhoto(p).catch(() => {})), loadRecentFb()]);
     const p = buildPrompt(cid);
     const k = kidById(cid);
     en.result = withRereg(fixOut(cleanOut(await callClaude(p.system, p.content)), k, en.materials.length ? en.materials : S.week.materials), lessonInfo(k, S.week.date));
